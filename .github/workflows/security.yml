@@ -32,7 +32,7 @@ jobs:
           shared-key: "security-audit"
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@v2.90.8
+        uses: taiki-e/install-action@v2.90.12
         with:
           tool: cargo-audit
 

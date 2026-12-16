@@ -178,7 +178,7 @@ impl FixtureDatabase {
     /// 1. Same file (highest priority, last definition wins)
     /// 2. Closest conftest.py in parent directories (including imported fixtures)
     /// 3. Third-party fixtures from site-packages
-    fn find_closest_definition_with_filter<F>(
+    pub(crate) fn find_closest_definition_with_filter<F>(
         &self,
         file_path: &Path,
         fixture_name: &str,

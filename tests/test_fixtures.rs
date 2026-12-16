@@ -13294,6 +13294,10 @@ def session_auto():
 "#;
     let file_path = PathBuf::from("/tmp/test/conftest.py");
     db.analyze_file(file_path.clone(), content);
+    db.analyze_file(
+        PathBuf::from("/tmp/test/test_example.py"),
+        "def test_something():\n    pass\n",
+    );
 
     let unused = db.get_unused_fixtures();
     let unused_names: Vec<&str> = unused.iter().map(|(_, name)| name.as_str()).collect();
@@ -16226,5 +16230,769 @@ fn test_explicit_then_star_import_keeps_transitive_fixtures() {
         imported.get("transitive_fix"),
         Some(&module_c),
         "star import must still surface module_a's transitive re-exports"
+    );
+}
+
+// MARK: Unused detection: runtime reachability from test modules
+
+/// Writes `files` (relative path, content) to a temp dir, analyzes them, and returns the
+/// unused fixtures as (relative path, fixture). Files are written to disk because import
+/// resolution checks the filesystem.
+fn unused_after_analyzing(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    let temp = tempdir().unwrap();
+    let db = FixtureDatabase::new();
+    for (relative, content) in files {
+        let path = temp.path().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+    }
+    for (relative, content) in files {
+        db.analyze_file(temp.path().join(relative), content);
+    }
+    let root = temp.path().canonicalize().unwrap();
+    db.get_unused_fixtures()
+        .into_iter()
+        .map(|(path, name)| {
+            let relative = path.strip_prefix(&root).unwrap_or(&path);
+            (relative.to_string_lossy().into_owned(), name)
+        })
+        .collect()
+}
+
+fn pair(file: &str, name: &str) -> (String, String) {
+    (file.to_string(), name.to_string())
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_parametrize_value_passed_to_getfixturevalue() {
+    let unused = unused_after_analyzing(&[(
+        "unused_gfv/test_regions.py",
+        r#"
+import pytest
+
+@pytest.fixture
+def north(): ...
+
+@pytest.fixture
+def south(): ...
+
+@pytest.fixture
+def east(): ...
+
+@pytest.fixture
+def west(): ...
+
+@pytest.fixture
+def never_requested(): ...
+
+@pytest.mark.parametrize("region", ["north", pytest.param("south", id="s")])
+def test_by_name(region, request):
+    request.getfixturevalue(region)
+
+@pytest.mark.parametrize("weight, region", [(1.5, "east"), (3, ("x", "west"))])
+def test_by_position(weight, region, request):
+    request.getfixturevalue(region[1] if isinstance(region, tuple) else region)
+"#,
+    )]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_gfv/test_regions.py", "never_requested")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_getfixturevalue_in_fixture_requested_by_parametrized_test() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_genre_lookup/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def book_for_genre(genre, request):
+    return request.getfixturevalue(genre)
+
+@pytest.fixture
+def mystery_book(): ...
+
+@pytest.fixture
+def romance_book(): ...
+"#,
+        ),
+        (
+            "unused_genre_lookup/test_genres.py",
+            r#"
+import pytest
+
+@pytest.mark.parametrize("genre", ["mystery_book"])
+def test_genre(book_for_genre): ...
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_genre_lookup/conftest.py", "romance_book")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_literal_getfixturevalue() {
+    let unused = unused_after_analyzing(&[(
+        "unused_gfv_literal/test_literal.py",
+        r#"
+import pytest
+
+@pytest.fixture
+def lazy(): ...
+
+@pytest.fixture
+def unrelated(): ...
+
+def test_lazy(request):
+    request.getfixturevalue("lazy")
+    assert {"unrelated": 1}
+"#,
+    )]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_gfv_literal/test_literal.py", "unrelated")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_fixture_params_passed_to_getfixturevalue() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_fixture_params/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture(params=["sqlite_backend", "memory_backend"])
+def backend(request):
+    return request.getfixturevalue(request.param)
+
+@pytest.fixture
+def sqlite_backend(): ...
+
+@pytest.fixture
+def memory_backend(): ...
+
+@pytest.fixture
+def postgres_backend(): ...
+"#,
+        ),
+        (
+            "unused_fixture_params/test_backend.py",
+            "def test_backend(backend): ...\n",
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair(
+            "unused_fixture_params/conftest.py",
+            "postgres_backend"
+        )]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_name_passed_to_helper_decorator_for_indirect_parametrize() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_helper_decorator/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def stubbed_lookup(request):
+    return request.getfixturevalue(request.param)
+
+def stub_lookup(fixture_name):
+    return pytest.mark.parametrize("stubbed_lookup", [fixture_name], indirect=True)
+"#,
+        ),
+        (
+            "unused_helper_decorator/lookups/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def isbn_found_lookup(): ...
+
+@pytest.fixture
+def isbn_missing_lookup(): ...
+"#,
+        ),
+        (
+            "unused_helper_decorator/lookups/test_isbn.py",
+            r#"
+from ..conftest import stub_lookup
+
+@stub_lookup("isbn_found_lookup")
+def test_found(stubbed_lookup): ...
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair(
+            "unused_helper_decorator/lookups/conftest.py",
+            "isbn_missing_lookup"
+        )]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_computed_getfixturevalue_in_conftest_helper() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_computed/conftest.py",
+            r#"
+import pytest
+
+SHELVES = {"new": "new_arrivals"}
+
+def _fetch(request, key):
+    return request.getfixturevalue(SHELVES[key])
+
+@pytest.fixture
+def shelf_browser(request):
+    return lambda key: _fetch(request, key)
+
+@pytest.fixture
+def new_arrivals(): ...
+
+@pytest.fixture
+def old_editions(): ...
+"#,
+        ),
+        (
+            "unused_computed/test_browse.py",
+            "def test_browse(shelf_browser): ...\n",
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_computed/conftest.py", "old_editions")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_override_resolved_through_transitive_dependency() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_transitive/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def borrower_card(): ...
+
+@pytest.fixture
+def loan_request(borrower_card):
+    return {**borrower_card, "branch": "main"}
+"#,
+        ),
+        (
+            "unused_transitive/test_loans.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def borrower_card(member): ...
+
+@pytest.fixture
+def member(): ...
+
+def test_loan(loan_request): ...
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_transitive/conftest.py", "borrower_card")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_override_deep_in_chain_resolved_from_test_scope() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_deep_chain/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def member(): ...
+
+@pytest.fixture
+def senior_member(member): ...
+
+@pytest.fixture
+def membership(senior_member): ...
+"#,
+        ),
+        (
+            "unused_deep_chain/branch/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def member(): ...
+
+@pytest.fixture
+def reservation(membership): ...
+"#,
+        ),
+        (
+            "unused_deep_chain/branch/test_reservations.py",
+            "def test_reserve(reservation): ...\n",
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_deep_chain/conftest.py", "member")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_self_override_chain_across_three_levels() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_self_chain/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def settings(): ...
+
+@pytest.fixture
+def stale(): ...
+"#,
+        ),
+        (
+            "unused_self_chain/sub/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def settings(settings): ...
+"#,
+        ),
+        (
+            "unused_self_chain/sub/test_settings.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def settings(settings): ...
+
+def test_settings(settings): ...
+"#,
+        ),
+    ]);
+
+    assert_eq!(unused, vec![pair("unused_self_chain/conftest.py", "stale")]);
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_project_override_of_plugin_requested_fixture_is_used() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_plugin/.venv/lib/python3.11/site-packages/pytest_db/fixtures.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def db_helper(db_setup): ...
+
+@pytest.fixture
+def db_setup(db_settings): ...
+
+@pytest.fixture
+def db_settings(): ...
+
+@pytest.fixture
+def db_client(): ...
+"#,
+        ),
+        (
+            "unused_plugin/project/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def db_setup(migrations): ...
+
+@pytest.fixture
+def migrations(): ...
+
+@pytest.fixture
+def db_client(): ...
+"#,
+        ),
+        (
+            "unused_plugin/project/test_models.py",
+            "def test_model(): ...\n",
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_plugin/project/conftest.py", "db_client")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_fixture_visible_through_conftest_star_and_explicit_import() {
+    let unused = unused_after_analyzing(&[
+        ("unused_conftest_import/pkg/__init__.py", ""),
+        ("unused_conftest_import/pkg/catalog/__init__.py", ""),
+        (
+            "unused_conftest_import/pkg/catalog/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def atlas(): ...
+
+@pytest.fixture
+def almanac(): ...
+
+@pytest.fixture
+def anthology(): ...
+
+@pytest.fixture
+def pamphlet(): ...
+"#,
+        ),
+        ("unused_conftest_import/pkg/branches/__init__.py", ""),
+        (
+            "unused_conftest_import/pkg/branches/conftest.py",
+            r#"
+from ..catalog.conftest import *
+from ..catalog.conftest import almanac
+"#,
+        ),
+        (
+            "unused_conftest_import/pkg/branches/test_branches.py",
+            r#"
+import pytest
+
+@pytest.mark.parametrize("volume", ["atlas", "almanac"])
+def test_branch(volume, request):
+    request.getfixturevalue(volume)
+
+def test_plain(anthology): ...
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair(
+            "unused_conftest_import/pkg/catalog/conftest.py",
+            "pamphlet"
+        )]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_reports_whole_dead_subgraph_in_one_pass() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_dead_subgraph/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def library_card(): ...
+
+@pytest.fixture
+def archivist(library_card): ...
+
+@pytest.fixture
+def rare_collection(
+    archivist,
+): ...
+
+@pytest.fixture
+def open_shelf(): ...
+"#,
+        ),
+        (
+            "unused_dead_subgraph/test_catalog.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def reading_room(
+    rare_collection,
+): ...
+
+def test_catalog(open_shelf): ...
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![
+            pair("unused_dead_subgraph/conftest.py", "archivist"),
+            pair("unused_dead_subgraph/conftest.py", "library_card"),
+            pair("unused_dead_subgraph/conftest.py", "rare_collection"),
+            pair("unused_dead_subgraph/test_catalog.py", "reading_room"),
+        ]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_conftest_without_tests_in_scope_reports_every_fixture() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_no_tests/closed_wing/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture(scope="session")
+def catalog_index(): ...
+
+@pytest.fixture(autouse=True, scope="session")
+def ensure_catalog_online(catalog_index): ...
+
+@pytest.fixture
+def lending_desk(catalog_index): ...
+"#,
+        ),
+        (
+            "unused_no_tests/open_wing/test_open.py",
+            "def test_open(): ...\n",
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![
+            pair("unused_no_tests/closed_wing/conftest.py", "catalog_index"),
+            pair(
+                "unused_no_tests/closed_wing/conftest.py",
+                "ensure_catalog_online"
+            ),
+            pair("unused_no_tests/closed_wing/conftest.py", "lending_desk"),
+        ]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_autouse_imported_into_conftest_is_used() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_autouse_import/helpers/__init__.py",
+            "from .hooks import *\n",
+        ),
+        (
+            "unused_autouse_import/helpers/hooks.py",
+            r#"
+import pytest
+
+@pytest.fixture(autouse=True)
+def quiet_hours(due_date_ledger): ...
+
+@pytest.fixture
+def due_date_ledger(): ...
+"#,
+        ),
+        (
+            "unused_autouse_import/conftest.py",
+            "from .helpers.hooks import *\n",
+        ),
+        (
+            "unused_autouse_import/test_ledger.py",
+            "def test_ledger(): ...\n",
+        ),
+    ]);
+
+    assert!(unused.is_empty(), "unexpected unused fixtures: {unused:?}");
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_star_import_shadowing_reports_shadowed_definition() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_shadowing/shelves/fiction.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def featured_book(): ...
+"#,
+        ),
+        (
+            "unused_shadowing/shelves/poetry.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def featured_book(): ...
+"#,
+        ),
+        (
+            "unused_shadowing/conftest.py",
+            "from .shelves.fiction import *\nfrom .shelves.poetry import *\n",
+        ),
+        (
+            "unused_shadowing/test_shelf.py",
+            "def test_shelf(featured_book): ...\n",
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_shadowing/shelves/fiction.py", "featured_book")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_class_level_overrides_in_one_module_are_each_followed() {
+    let unused = unused_after_analyzing(&[
+        (
+            "unused_class_overrides/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def librarian(): ...
+
+@pytest.fixture
+def visitor(): ...
+
+@pytest.fixture
+def stale_visitor(): ...
+"#,
+        ),
+        (
+            "unused_class_overrides/test_desk.py",
+            r#"
+import pytest
+
+class TestLibrarian:
+    @pytest.fixture
+    def desk(self, librarian): ...
+
+    def test_a(self, desk): ...
+
+class TestVisitor:
+    @pytest.fixture
+    def desk(self, visitor): ...
+
+    def test_b(self, desk): ...
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_class_overrides/conftest.py", "stale_visitor")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_name_requested_from_star_imported_fixture_module() {
+    let unused = unused_after_analyzing(&[
+        ("unused_module_requests/pkg/__init__.py", ""),
+        (
+            "unused_module_requests/pkg/fixtures.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def reader(request):
+    return request.getfixturevalue("audiobook")
+
+@pytest.fixture(params=["print_edition"])
+def edition(request):
+    return request.getfixturevalue(request.param)
+
+@pytest.fixture
+def audiobook(): ...
+
+@pytest.fixture
+def print_edition(): ...
+
+@pytest.fixture
+def microfiche(): ...
+"#,
+        ),
+        (
+            "unused_module_requests/conftest.py",
+            "from .pkg.fixtures import *\n",
+        ),
+        (
+            "unused_module_requests/test_a.py",
+            "def test_a(reader, edition): ...\n",
+        ),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_module_requests/pkg/fixtures.py", "microfiche")]
+    );
+}
+
+#[test]
+#[timeout(30000)]
+fn test_unused_autouse_from_pytest_plugins_module_is_used() {
+    let unused = unused_after_analyzing(&[
+        ("unused_pytest_plugins/myplug/__init__.py", ""),
+        (
+            "unused_pytest_plugins/myplug/fx.py",
+            r#"
+import pytest
+
+@pytest.fixture(autouse=True)
+def plug_auto(plug_dep): ...
+
+@pytest.fixture
+def plug_dep(): ...
+
+@pytest.fixture
+def plug_dead(): ...
+"#,
+        ),
+        (
+            "unused_pytest_plugins/conftest.py",
+            "pytest_plugins = [\"myplug.fx\"]\n",
+        ),
+        ("unused_pytest_plugins/test_a.py", "def test_a(): ...\n"),
+    ]);
+
+    assert_eq!(
+        unused,
+        vec![pair("unused_pytest_plugins/myplug/fx.py", "plug_dead")]
     );
 }

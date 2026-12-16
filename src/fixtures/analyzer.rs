@@ -95,6 +95,11 @@ impl FixtureDatabase {
         if let rustpython_parser::ast::Mod::Module(module) = parsed.as_ref() {
             debug!("Module has {} statements", module.body.len());
 
+            self.dynamic_fixture_requests.insert(
+                file_path.clone(),
+                super::dynamic_requests::collect_dynamic_fixture_requests(&module.body, content),
+            );
+
             // First pass: collect all module-level names (imports, assignments, function/class defs)
             let mut module_level_names = HashSet::new();
             for stmt in &module.body {

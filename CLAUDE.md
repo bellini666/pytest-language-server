@@ -32,8 +32,9 @@ src/
 │   │                       #   adapt_type_for_consumer(), import_sort_key(), find_sorted_insert_position()
 │   ├── imports.rs          # Import handling, is_stdlib_module(), build_name_to_import_map(), file_path_to_module_path()
 │   ├── resolver.rs         # Fixture resolution with pytest priority rules
+│   ├── dynamic_requests.rs # Strings a file may pass to getfixturevalue (unused detection only)
 │   ├── scanner.rs          # Workspace + venv scanning
-│   └── cli.rs              # CLI commands (fixtures list/unused)
+│   └── cli.rs              # CLI commands (fixtures list/unused); unused = unreachable from any test module
 └── providers/              # LSP handlers (one file per feature)
     ├── mod.rs              # Backend struct, URI/path helpers
     ├── code_action.rs      # Code actions: quickfix, source.pytest-ls, source.fixAll.pytest-ls
@@ -214,6 +215,7 @@ Run `cargo test`. Test files:
   generation, isort group routing, multiline merge, Future-import skipping)
 - `src/providers/completion.rs` - Completion context detection
 - `src/fixtures/imports.rs` - `file_path_to_module_path`, import extraction
+- `src/fixtures/dynamic_requests.rs` - string fixture requests (parametrize values, decorator args, `getfixturevalue`)
 - `src/fixtures/scanner.rs` - Workspace/venv scanning
 - `src/fixtures/string_utils.rs` - Parameter annotation parsing
 - `src/config/mod.rs` - Config parsing from pyproject.toml

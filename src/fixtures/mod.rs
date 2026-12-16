@@ -10,6 +10,7 @@ mod analyzer;
 pub(crate) mod cli;
 pub mod decorators; // Public for testing
 mod docstring;
+mod dynamic_requests;
 pub mod import_analysis;
 mod imports;
 mod resolver;
@@ -107,6 +108,9 @@ pub struct FixtureDatabase {
     pub usage_by_fixture: Arc<DashMap<String, Vec<(PathBuf, FixtureUsage)>>>,
     /// Cache of file contents for analyzed files (uses Arc for efficient sharing).
     pub file_cache: Arc<DashMap<PathBuf, Arc<String>>>,
+    /// Map from file path to identifier-like strings that file may pass to
+    /// `request.getfixturevalue`. Only unused-fixture detection reads it.
+    pub dynamic_fixture_requests: Arc<DashMap<PathBuf, Vec<String>>>,
     /// Map from file path to undeclared fixtures used in function bodies.
     pub undeclared_fixtures: Arc<DashMap<PathBuf, Vec<UndeclaredFixture>>>,
     /// Map from file path to imported names in that file.
@@ -169,6 +173,7 @@ impl FixtureDatabase {
             usages: Arc::new(DashMap::new()),
             usage_by_fixture: Arc::new(DashMap::new()),
             file_cache: Arc::new(DashMap::new()),
+            dynamic_fixture_requests: Arc::new(DashMap::new()),
             undeclared_fixtures: Arc::new(DashMap::new()),
             imports: Arc::new(DashMap::new()),
             canonical_path_cache: Arc::new(DashMap::new()),

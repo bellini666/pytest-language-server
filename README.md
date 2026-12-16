@@ -578,6 +578,14 @@ pytest-language-server fixtures unused tests/ --format json
 - `0`: All fixtures are used
 - `1`: Unused fixtures found
 
+A fixture counts as used when some test module reaches it at runtime. Each test module requests fixtures through:
+- test parameters, `usefixtures`, and indirect parametrization
+- autouse fixtures in its scope
+- names passed to `request.getfixturevalue`: string values in `parametrize`, `pytest.param` and `@pytest.fixture(params=...)`, string arguments of other decorators (except `id`, `ids`, `reason` and `marks`), and every string in a file that calls `getfixturevalue` with a computed name
+- fixtures that installed plugins request, so a project override of a fixture a plugin depends on counts as used
+
+Dependencies are resolved from the requesting test module, as pytest does, so a test module's override of a fixture that a conftest fixture depends on counts as used. Fixtures reachable only from unused fixtures are reported in the same run, and so is every fixture in a conftest with no test modules under it.
+
 Example text output:
 ```
 Found 4 unused fixture(s):

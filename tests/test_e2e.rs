@@ -325,6 +325,53 @@ fn test_cli_fixtures_unused_help() {
         .stdout(predicate::str::contains("--format"));
 }
 
+#[test]
+#[timeout(30000)]
+fn test_cli_fixtures_list_and_unused_agree_on_dead_chain() {
+    let temp = tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("conftest.py"),
+        r#"
+import pytest
+
+@pytest.fixture
+def card_holder(): ...
+
+@pytest.fixture
+def archivist(card_holder): ...
+
+@pytest.fixture
+def open_shelf(): ...
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("test_live.py"),
+        "def test_live(open_shelf): ...\n",
+    )
+    .unwrap();
+
+    let unused = Command::cargo_bin("pytest-language-server")
+        .unwrap()
+        .args(["fixtures", "unused"])
+        .arg(temp.path())
+        .output()
+        .unwrap();
+    let unused_stdout = String::from_utf8_lossy(&unused.stdout);
+    assert!(unused_stdout.contains("card_holder") && unused_stdout.contains("archivist"));
+    assert!(!unused_stdout.contains("open_shelf"));
+
+    let listed = Command::cargo_bin("pytest-language-server")
+        .unwrap()
+        .args(["fixtures", "list", "--only-unused"])
+        .arg(temp.path())
+        .output()
+        .unwrap();
+    let listed_stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed_stdout.contains("card_holder") && listed_stdout.contains("archivist"));
+    assert!(!listed_stdout.contains("open_shelf"));
+}
+
 // MARK: Autouse fixtures in `fixtures list` E2E Tests
 
 #[test]

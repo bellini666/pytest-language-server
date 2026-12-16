@@ -98,6 +98,7 @@ impl FixtureDatabase {
         }
 
         let mut definition_usage_counts = self.compute_definition_usage_counts();
+        let mut used_fixtures = self.compute_used_definitions();
 
         let mut autouse_fixtures: HashSet<(PathBuf, String)> = HashSet::new();
         for entry in self.definitions.iter() {
@@ -184,6 +185,21 @@ impl FixtureDatabase {
                 autouse_fixtures.remove(&old_key);
                 autouse_fixtures.insert(new_key);
             }
+
+            let used_remapped: Vec<((PathBuf, String), (PathBuf, String))> = remapped
+                .iter()
+                .flat_map(|(original, virtual_path)| {
+                    used_fixtures
+                        .iter()
+                        .filter(|key| key.0 == *original)
+                        .map(|key| (key.clone(), (virtual_path.clone(), key.1.clone())))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            for (old_key, new_key) in used_remapped {
+                used_fixtures.remove(&old_key);
+                used_fixtures.insert(new_key);
+            }
         }
 
         // Build a tree structure from paths
@@ -252,6 +268,7 @@ impl FixtureDatabase {
                 only_unused,
                 &editable_dirs,
                 &autouse_fixtures,
+                &used_fixtures,
             );
         }
     }
@@ -270,6 +287,7 @@ impl FixtureDatabase {
         only_unused: bool,
         editable_dirs: &HashSet<PathBuf>,
         autouse_fixtures: &HashSet<(PathBuf, String)>,
+        used_fixtures: &HashSet<(PathBuf, String)>,
     ) {
         use colored::Colorize;
 
@@ -289,12 +307,11 @@ impl FixtureDatabase {
                     .iter()
                     .filter(|fixture_name| {
                         let key = (path.to_path_buf(), (*fixture_name).clone());
-                        let is_autouse = autouse_fixtures.contains(&key);
-                        let usage_count = definition_usage_counts.get(&key).copied().unwrap_or(0);
+                        let is_used = used_fixtures.contains(&key);
                         if only_unused {
-                            usage_count == 0 && !is_autouse
+                            !is_used
                         } else if skip_unused {
-                            usage_count > 0 || is_autouse
+                            is_used
                         } else {
                             true
                         }
@@ -336,15 +353,22 @@ impl FixtureDatabase {
                     let is_autouse =
                         autouse_fixtures.contains(&(path.to_path_buf(), (*fixture_name).clone()));
 
-                    let fixture_display = if is_autouse && usage_count == 0 {
-                        fixture_name.to_string().cyan()
-                    } else if usage_count == 0 {
+                    let is_used =
+                        used_fixtures.contains(&(path.to_path_buf(), (*fixture_name).clone()));
+
+                    let fixture_display = if !is_used {
                         fixture_name.to_string().dimmed()
+                    } else if is_autouse && usage_count == 0 {
+                        fixture_name.to_string().cyan()
                     } else {
                         fixture_name.to_string().green()
                     };
 
-                    let usage_info = if is_autouse && usage_count == 0 {
+                    let usage_info = if !is_used && is_autouse {
+                        format!("{}, {}", "unused".dimmed(), "autouse=True".cyan())
+                    } else if !is_used {
+                        "unused".dimmed().to_string()
+                    } else if is_autouse && usage_count == 0 {
                         "autouse=True".cyan().to_string()
                     } else if is_autouse {
                         format!(
@@ -357,7 +381,7 @@ impl FixtureDatabase {
                             "autouse=True".cyan()
                         )
                     } else if usage_count == 0 {
-                        "unused".dimmed().to_string()
+                        "used".yellow().to_string()
                     } else if usage_count == 1 {
                         format!("{}", "used 1 time".yellow())
                     } else {
@@ -378,10 +402,9 @@ impl FixtureDatabase {
                     child,
                     file_fixtures,
                     tree,
-                    definition_usage_counts,
                     skip_unused,
                     only_unused,
-                    autouse_fixtures,
+                    used_fixtures,
                 )
             });
 
@@ -417,6 +440,7 @@ impl FixtureDatabase {
                     only_unused,
                     editable_dirs,
                     autouse_fixtures,
+                    used_fixtures,
                 );
             }
         }
@@ -426,21 +450,19 @@ impl FixtureDatabase {
         path: &Path,
         file_fixtures: &BTreeMap<PathBuf, BTreeSet<String>>,
         tree: &BTreeMap<PathBuf, Vec<PathBuf>>,
-        definition_usage_counts: &HashMap<(PathBuf, String), usize>,
         skip_unused: bool,
         only_unused: bool,
-        autouse_fixtures: &HashSet<(PathBuf, String)>,
+        used_fixtures: &HashSet<(PathBuf, String)>,
     ) -> bool {
         if file_fixtures.contains_key(path) {
             if let Some(fixtures) = file_fixtures.get(path) {
                 return fixtures.iter().any(|fixture_name| {
                     let key = (path.to_path_buf(), fixture_name.clone());
-                    let is_autouse = autouse_fixtures.contains(&key);
-                    let usage_count = definition_usage_counts.get(&key).copied().unwrap_or(0);
+                    let is_used = used_fixtures.contains(&key);
                     if only_unused {
-                        usage_count == 0 && !is_autouse
+                        !is_used
                     } else if skip_unused {
-                        usage_count > 0 || is_autouse
+                        is_used
                     } else {
                         true
                     }
@@ -453,10 +475,9 @@ impl FixtureDatabase {
                     child,
                     file_fixtures,
                     tree,
-                    definition_usage_counts,
                     skip_unused,
                     only_unused,
-                    autouse_fixtures,
+                    used_fixtures,
                 )
             })
         } else {
@@ -464,39 +485,212 @@ impl FixtureDatabase {
         }
     }
 
-    /// Get all unused fixtures (fixtures with zero usages).
-    /// Returns a vector of (file_path, fixture_name) tuples sorted by path then name.
-    /// Excludes third-party fixtures from site-packages.
-    pub fn get_unused_fixtures(&self) -> Vec<(PathBuf, String)> {
-        let definition_usage_counts = self.compute_definition_usage_counts();
-        let mut unused: Vec<(PathBuf, String)> = Vec::new();
+    /// Returns the `(file, name)` of every definition some test module can reach at runtime.
+    ///
+    /// Every request, direct or transitive, is resolved from the test module, because pytest
+    /// resolves a fixture's dependencies in the scope of the requesting test, not of the file
+    /// defining the fixture.
+    fn compute_used_definitions(&self) -> HashSet<(PathBuf, String)> {
+        let site_packages = self.site_packages_paths.lock().unwrap().clone();
+        let is_test_module = |path: &Path| {
+            let is_test_name = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                (n.starts_with("test_") && n.ends_with(".py")) || n.ends_with("_test.py")
+            });
+            is_test_name && !site_packages.iter().any(|sp| path.starts_with(sp))
+        };
 
+        let mut defs_by_file: HashMap<PathBuf, Vec<FixtureDefinition>> = HashMap::new();
+        let mut autouse_defs: Vec<FixtureDefinition> = Vec::new();
+        let mut plugin_requested: HashSet<String> = HashSet::new();
         for entry in self.definitions.iter() {
-            let fixture_name = entry.key();
-            for def in entry.value().iter() {
-                // Skip third-party fixtures
-                if def.is_third_party {
-                    continue;
-                }
-
-                // Skip autouse fixtures (they're used implicitly)
+            for def in entry.value() {
+                defs_by_file
+                    .entry(def.file_path.clone())
+                    .or_default()
+                    .push(def.clone());
                 if def.autouse {
-                    continue;
+                    autouse_defs.push(def.clone());
                 }
-
-                let usage_count = definition_usage_counts
-                    .get(&(def.file_path.clone(), fixture_name.clone()))
-                    .copied()
-                    .unwrap_or(0);
-
-                if usage_count == 0 {
-                    unused.push((def.file_path.clone(), fixture_name.clone()));
+                if def.is_third_party {
+                    plugin_requested.extend(def.dependencies.iter().cloned());
                 }
             }
         }
 
-        // Sort by file path, then by fixture name for deterministic output
-        unused.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        // A plugin-requested name defined only in site-packages can only reach third-party
+        // definitions, which are never reported, so walking it per test module is wasted.
+        plugin_requested.retain(|name| {
+            self.definitions
+                .get(name)
+                .is_some_and(|defs| defs.iter().any(|d| !d.is_third_party))
+        });
+
+        let mut test_modules: BTreeSet<PathBuf> = self
+            .usages
+            .iter()
+            .map(|e| e.key().clone())
+            .chain(
+                self.dynamic_fixture_requests
+                    .iter()
+                    .map(|e| e.key().clone()),
+            )
+            .filter(|p| is_test_module(p))
+            .collect();
+        test_modules.extend(defs_by_file.keys().filter(|p| is_test_module(p)).cloned());
+
+        let mut used: HashSet<(PathBuf, String)> = HashSet::new();
+        let mut scope_cache: HashMap<(PathBuf, String), Option<FixtureDefinition>> = HashMap::new();
+        let mut autouse_visibility: HashMap<(Option<PathBuf>, PathBuf, usize), bool> =
+            HashMap::new();
+        let no_defs = Vec::new();
+
+        for test_module in &test_modules {
+            let module_defs = defs_by_file.get(test_module).unwrap_or(&no_defs);
+
+            let mut roots: Vec<String> = Vec::new();
+            if let Some(usages) = self.usages.get(test_module) {
+                roots.extend(
+                    usages
+                        .iter()
+                        .filter(|u| {
+                            !module_defs
+                                .iter()
+                                .any(|d| (d.line..=d.end_line.max(d.line)).contains(&u.line))
+                        })
+                        .map(|u| u.name.clone()),
+                );
+            }
+
+            if let Some(names) = self.dynamic_fixture_requests.get(test_module) {
+                roots.extend(names.iter().cloned());
+            }
+
+            let mut dir = test_module.parent();
+            while let Some(d) = dir {
+                if let Some(names) = self.dynamic_fixture_requests.get(&d.join("conftest.py")) {
+                    roots.extend(names.iter().cloned());
+                }
+                dir = d.parent();
+            }
+
+            roots.extend(plugin_requested.iter().cloned());
+
+            let scope_dir = test_module.parent().map(Path::to_path_buf);
+            roots.extend(
+                autouse_defs
+                    .iter()
+                    .filter(|autouse| {
+                        if autouse.file_path == *test_module {
+                            return true;
+                        }
+                        *autouse_visibility
+                            .entry((scope_dir.clone(), autouse.file_path.clone(), autouse.line))
+                            .or_insert_with(|| {
+                                self.find_closest_definition_with_filter(
+                                    test_module,
+                                    &autouse.name,
+                                    |d| d == *autouse,
+                                )
+                                .is_some()
+                            })
+                    })
+                    .map(|d| d.name.clone()),
+            );
+
+            let mut resolve =
+                |name: &str, excluded: &[FixtureDefinition]| -> Vec<FixtureDefinition> {
+                    if !excluded.is_empty() {
+                        return self
+                            .find_closest_definition_with_filter(test_module, name, |d| {
+                                !excluded.contains(d)
+                            })
+                            .into_iter()
+                            .collect();
+                    }
+
+                    // Same-named fixtures in one test module can be class-level overrides, each
+                    // seen only by its class's tests, so every one of them is followed.
+                    let in_module: Vec<FixtureDefinition> = module_defs
+                        .iter()
+                        .filter(|d| d.name == name)
+                        .cloned()
+                        .collect();
+                    if !in_module.is_empty() {
+                        return in_module;
+                    }
+
+                    let Some(dir) = test_module.parent() else {
+                        return Vec::new();
+                    };
+                    scope_cache
+                        .entry((dir.to_path_buf(), name.to_string()))
+                        .or_insert_with(|| self.find_closest_definition(test_module, name))
+                        .clone()
+                        .into_iter()
+                        .collect()
+                };
+
+            let mut queue: Vec<(FixtureDefinition, Vec<FixtureDefinition>)> = roots
+                .iter()
+                .flat_map(|name| resolve(name, &[]))
+                .map(|def| (def, Vec::new()))
+                .collect();
+
+            let mut visited: HashSet<(PathBuf, usize, String)> = HashSet::new();
+            let mut files_with_reached_defs: HashSet<PathBuf> = HashSet::new();
+            while let Some((def, chain)) = queue.pop() {
+                if !visited.insert((def.file_path.clone(), def.line, def.name.clone())) {
+                    continue;
+                }
+                used.insert((def.file_path.clone(), def.name.clone()));
+
+                if files_with_reached_defs.insert(def.file_path.clone()) {
+                    let names = self
+                        .dynamic_fixture_requests
+                        .get(&def.file_path)
+                        .map(|names| names.clone())
+                        .unwrap_or_default();
+                    for name in &names {
+                        queue.extend(resolve(name, &[]).into_iter().map(|d| (d, Vec::new())));
+                    }
+                }
+
+                for dep in &def.dependencies {
+                    let dep_chain = if *dep == def.name {
+                        let mut c = chain.clone();
+                        c.push(def.clone());
+                        c
+                    } else {
+                        Vec::new()
+                    };
+                    for dep_def in resolve(dep, &dep_chain) {
+                        queue.push((dep_def, dep_chain.clone()));
+                    }
+                }
+            }
+        }
+
+        used
+    }
+
+    /// Get all fixtures no test module can reach at runtime, autouse ones included.
+    /// Returns a vector of (file_path, fixture_name) tuples sorted by path then name.
+    /// Excludes third-party fixtures from site-packages.
+    pub fn get_unused_fixtures(&self) -> Vec<(PathBuf, String)> {
+        let used = self.compute_used_definitions();
+        let mut unused: Vec<(PathBuf, String)> = Vec::new();
+
+        for entry in self.definitions.iter() {
+            for def in entry.value().iter() {
+                let key = (def.file_path.clone(), entry.key().clone());
+                if !def.is_third_party && !used.contains(&key) {
+                    unused.push(key);
+                }
+            }
+        }
+
+        unused.sort();
+        unused.dedup();
         unused
     }
 }

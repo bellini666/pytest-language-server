@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.github.bellini666"
-version = "0.26.1"
+version = "0.26.2"
 
 repositories {
     mavenCentral()

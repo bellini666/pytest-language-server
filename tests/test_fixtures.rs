@@ -16254,7 +16254,11 @@ fn unused_after_analyzing(files: &[(&str, &str)]) -> Vec<(String, String)> {
         .into_iter()
         .map(|(path, name)| {
             let relative = path.strip_prefix(&root).unwrap_or(&path);
-            (relative.to_string_lossy().into_owned(), name)
+            let relative: Vec<_> = relative
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            (relative.join("/"), name)
         })
         .collect()
 }

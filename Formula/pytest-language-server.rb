@@ -1,26 +1,26 @@
 class PytestLanguageServer < Formula
   desc "Blazingly fast Language Server Protocol implementation for pytest"
   homepage "https://github.com/bellini666/pytest-language-server"
-  version "0.26.1"
+  version "0.26.2"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/bellini666/pytest-language-server/releases/download/v0.26.1/pytest-language-server-aarch64-apple-darwin"
-      sha256 "88d99556ccae8c37cee6997086b29e11d69fbb2306608cc7e293ff1aa52f8ffb"
+      url "https://github.com/bellini666/pytest-language-server/releases/download/v0.26.2/pytest-language-server-aarch64-apple-darwin"
+      sha256 "6f481eea3f7109480bf20d6d5d3b5c505c1abf8abd3d27ba5ca5733cccae4fcb"
     else
-      url "https://github.com/bellini666/pytest-language-server/releases/download/v0.26.1/pytest-language-server-x86_64-apple-darwin"
-      sha256 "a6354bfc96355b13dfc09c7ce792b7a1de488ec37c47c9c2aa74144b5d918e21"
+      url "https://github.com/bellini666/pytest-language-server/releases/download/v0.26.2/pytest-language-server-x86_64-apple-darwin"
+      sha256 "f69f3bd85e3bcbfb57839479dabcbd6f833a29789187efa0167d6523bf97db4e"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/bellini666/pytest-language-server/releases/download/v0.26.1/pytest-language-server-aarch64-unknown-linux-gnu"
-      sha256 "f4e3c3adb93b2c8d8bc4f19687915699f3f158f1558b1e8808d7b7f3fafde9f6"
+      url "https://github.com/bellini666/pytest-language-server/releases/download/v0.26.2/pytest-language-server-aarch64-unknown-linux-gnu"
+      sha256 "89fad4be2334e9383b6b2f5e427f2ad49b09068ca4e61a982bb2b609ece969e9"
     else
-      url "https://github.com/bellini666/pytest-language-server/releases/download/v0.26.1/pytest-language-server-x86_64-unknown-linux-gnu"
-      sha256 "3ef54124765808896315a1b7be32c79ba279fa0c62bed1ce3dda20c7b6117ece"
+      url "https://github.com/bellini666/pytest-language-server/releases/download/v0.26.2/pytest-language-server-x86_64-unknown-linux-gnu"
+      sha256 "71fd5ac831b54dceafc2165a8063b7c820060ba68bf146aa6414bc90e5cc6516"
     end
   end
 

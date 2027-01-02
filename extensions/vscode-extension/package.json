@@ -101,7 +101,7 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.79.0",
     "webpack": "^5.114.5",
-    "webpack-cli": "^7.3.3"
+    "webpack-cli": "^8.0.0"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"
